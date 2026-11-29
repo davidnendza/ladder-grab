@@ -1,0 +1,295 @@
+﻿// Ladder Grab: walk forward into a ladder and you grab it. No need to point at a rung and press interact.
+//
+// How (game builds 0x6afb81d6 and 0x6b0b0b98, same code; vault note project-ladder-autograb-mod):
+// - 0x86a4c0 is the client's per-frame event pump: (app, a, b, net). It hands each input event to the interact
+//   handler 0x78c7a0 as (ctx, a, net, app+0xce5d0, app+0xce600, action, state), ctx = [app+0xce190]+0x38.
+// - Movement keys never reach that handler (measured in game 2026-11-26), so after each pump we read the forward
+//   key ourselves. When it's held, the character is free and the thing under the crosshair is a ladder, we call
+//   the handler exactly as a real interact press (action 0x1a, state 1, release on the next pump). The game then
+//   runs its own checks and sends its own attach_to_ladder request, so nothing here builds network messages.
+// - The handler's own order on interact: leave scope, leave seat, LET GO of a ladder, then grab. So we only call it
+//   when the character is on none of those, or an interact would detach instead.
+// - After you come off a ladder (top, jump, let go) with forward still held, nothing happens until forward is
+//   released, so reaching the top doesn't grab you straight back on.
+#include "game.h"
+#include "hooks.h"
+#include "input_bindings.h"
+#include "log.h"
+#include "resolve.h"
+#include "sdk.h"
+#include "sdk_v2.hpp"
+
+#include <windows.h>
+#include <atomic>
+#include <cstdint>
+#include <cstring>
+#include <string>
+
+namespace {
+constexpr uint32_t kMadeOnBuild = 0x6afb81d6;
+constexpr uintptr_t kPumpRva = 0x86a4c0;
+constexpr uintptr_t kHandlerRva = 0x78c7a0;
+constexpr uint32_t kActionInteract = 0x1a;
+
+// App state and character offsets (see the header comment).
+constexpr uintptr_t kAppCtx = 0xce190, kAppArg5 = 0xce5d0, kAppArg6 = 0xce600;
+constexpr uintptr_t kCtxLocal = 0xbb9f8, kCtxUiBlock = 0x494, kCtxHoverVehicle = 0x520, kCtxHoverScene = 0x538;
+constexpr uintptr_t kCharInfo = 0x258, kCharState = 0x28c, kCharSeat = 0x2100, kCharLadder = 0x2168,
+                    kCharScope = 0x2188, kInfoHealth = 0x3f4;
+
+// Bytes we rely on, at fixed RVAs inside the two functions (not their entries: other mods hook those).
+struct Check { uintptr_t rva; uint8_t len; uint8_t b[44]; };
+const Check kChecks[] = {
+    // pump: rcx = [rbx+0xce190]+0x38, args, call into the event dispatcher
+    {0x86aab0, 44, {0x48, 0x8b, 0x8b, 0x90, 0xe1, 0x0c, 0x00, 0x48, 0x83, 0xc1, 0x38, 0x48, 0x8b, 0x45, 0xe0, 0x48,
+                    0x89, 0x44, 0x24, 0x30, 0x4c, 0x89, 0x74, 0x24, 0x28, 0x4c, 0x89, 0x64, 0x24, 0x20, 0x4c, 0x8b,
+                    0xcf, 0x4c, 0x8b, 0xc6, 0x49, 0x8b, 0xd7, 0xe8, 0x74, 0x5d, 0xf2, 0xff}},
+    // handler: local character lookup through [ctx]+0xbb9f8
+    {0x78c7f9, 42, {0x48, 0x8b, 0x01, 0x48, 0x8b, 0x88, 0xf8, 0xb9, 0x0b, 0x00, 0x48, 0x85, 0xc9, 0x0f, 0x84, 0x01,
+                    0x40, 0x00, 0x00, 0x83, 0x39, 0x04, 0x0f, 0x85, 0xf8, 0x3f, 0x00, 0x00, 0x4c, 0x8b, 0xb9, 0x90,
+                    0x00, 0x00, 0x00, 0x4d, 0x85, 0xff, 0x0f, 0x84, 0xe8, 0x3f}},
+    // handler: interact blocked while ctx+0x494 is set
+    {0x78c9a1, 13, {0x45, 0x38, 0xa5, 0x94, 0x04, 0x00, 0x00, 0x0f, 0x85, 0xc3, 0x01, 0x00, 0x00}},
+    // handler: scene ladder through [ctx+0x538] vfunc 0xa8
+    {0x78caa7, 32, {0x49, 0x8b, 0x8d, 0x38, 0x05, 0x00, 0x00, 0x48, 0x85, 0xc9, 0x0f, 0x84, 0x32, 0x01, 0x00, 0x00,
+                    0x48, 0x8b, 0x01, 0xff, 0x90, 0xa8, 0x00, 0x00, 0x00, 0x48, 0x85, 0xc0, 0x0f, 0x84, 0x20, 0x01}},
+    // handler: both attach_to_ladder request builds (type 0xe)
+    {0x78cb17, 8, {0x48, 0xc7, 0x40, 0x08, 0x0e, 0x00, 0x00, 0x00}},
+    {0x78cd27, 8, {0x48, 0xc7, 0x40, 0x08, 0x0e, 0x00, 0x00, 0x00}},
+    // handler: the character and hover fields after_pump reads (info+0x3f4 health, scope, seat, ladder, state, hover)
+    {0x78c9ae, 15, {0x49, 0x8b, 0x87, 0x58, 0x02, 0x00, 0x00, 0xf3, 0x0f, 0x10, 0x80, 0xf4, 0x03, 0x00, 0x00}},
+    {0x78c9c6, 7, {0x4d, 0x39, 0xa7, 0x88, 0x21, 0x00, 0x00}},
+    {0x78c9fd, 7, {0x4d, 0x39, 0xa7, 0x00, 0x21, 0x00, 0x00}},
+    {0x78ca4a, 7, {0x4d, 0x39, 0xa7, 0x68, 0x21, 0x00, 0x00}},
+    {0x78cad9, 7, {0x41, 0x8b, 0x8f, 0x8c, 0x02, 0x00, 0x00}},
+    {0x78c8ba, 7, {0x49, 0x8b, 0x8d, 0x20, 0x05, 0x00, 0x00}},
+    // chat box setup clears its "open" byte +0x78
+    {0x7a0884, 4, {0xc6, 0x43, 0x78, 0x00}},
+};
+
+// Chat: c_ui_element_chat_box vtable 0xba5cf0, slot 0x1e (0x79f0a0) runs about 60 times a second on the HUD chat
+// box, and its byte +0x78 is 1 while chat is open (measured 2026-11-29). Typing a W in chat must not grab a ladder.
+constexpr uintptr_t kChatBoxVt = 0xba5cf0, kChatUpdateRva = 0x79f0a0, kChatOpen = 0x78;
+using ChatFn = void(__fastcall*)(void*, void*, uint32_t);
+ChatFn g_chat_update = nullptr;
+bool g_chat_hooked = false;
+std::atomic<uint64_t> g_pumps{0};
+std::atomic<uint64_t> g_chat_open_pump{0}; // pump count when an open chat box was last seen
+
+void __fastcall chat_detour(void* box, void* a, uint32_t b) {
+    __try {
+        if (*(reinterpret_cast<const uint8_t*>(box) + kChatOpen)) g_chat_open_pump.store(g_pumps + 1);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    g_chat_update(box, a, b);
+}
+bool chat_open() { return g_chat_hooked && g_chat_open_pump.load() + 3 >= g_pumps + 1; }
+
+using PumpFn = void(__fastcall*)(void*, void*, void*, void*, void*, void*, void*, void*);
+using HandlerFn = void(__fastcall*)(void*, void*, void*, void*, void*, uint32_t, uint32_t);
+PumpFn g_pump = nullptr;
+HandlerFn g_handler = nullptr;
+bool g_ready = false;
+
+uintptr_t g_vt_char = 0, g_vt_vehicle_ladder = 0, g_vt_scene_ladder = 0;
+uint32_t g_vk = 'W';
+std::string g_key_name = "W";
+ULONGLONG g_cooldown_ms = 500;
+
+// Game-thread state (only touched inside the pump detour).
+bool g_release_pending = false;
+uintptr_t g_release_ctx = 0, g_release_a = 0, g_release_net = 0, g_release_app = 0;
+bool g_was_on_ladder = false;
+bool g_wait_for_release = false;
+ULONGLONG g_last_try = 0;
+uint32_t g_grabs = 0;
+uintptr_t g_logged_scene_vt = 0;
+
+struct Snap {
+    uintptr_t ctx, ch;
+    bool on_ladder, seated, scoped, ui_block;
+    uint32_t state;
+    float health;
+    uintptr_t hover_vehicle_vt, hover_scene_vt;
+};
+
+uintptr_t rd(uintptr_t a) { return *reinterpret_cast<const uintptr_t*>(a); }
+
+// All game memory reads in one SEH-guarded place: a half-built or torn-down world reads as "nothing to do".
+bool read_snap(uintptr_t app, Snap& s) {
+    __try {
+        memset(&s, 0, sizeof s);
+        const uintptr_t base = rd(app + kAppCtx);
+        if (!base) return false;
+        s.ctx = base + 0x38;
+        const uintptr_t first = rd(s.ctx);
+        if (!first) return false;
+        const uintptr_t local = rd(first + kCtxLocal);
+        if (!local || *reinterpret_cast<const uint32_t*>(local) != 4) return false;
+        const uintptr_t slot = rd(local + 0x90);
+        if (!slot) return false;
+        s.ch = rd(slot);
+        if (!s.ch || rd(s.ch) != g_vt_char) return false;
+        s.on_ladder = rd(s.ch + kCharLadder) != 0;
+        s.seated = rd(s.ch + kCharSeat) != 0;
+        s.scoped = rd(s.ch + kCharScope) != 0;
+        s.state = *reinterpret_cast<const uint32_t*>(s.ch + kCharState);
+        const uintptr_t info = rd(s.ch + kCharInfo);
+        s.health = info ? *reinterpret_cast<const float*>(info + kInfoHealth) : 0.f;
+        s.ui_block = *reinterpret_cast<const uint8_t*>(s.ctx + kCtxUiBlock) != 0;
+        const uintptr_t hv = rd(s.ctx + kCtxHoverVehicle);
+        const uintptr_t hs = rd(s.ctx + kCtxHoverScene);
+        s.hover_vehicle_vt = hv ? rd(hv) : 0;
+        s.hover_scene_vt = hs ? rd(hs) : 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool call_handler(uintptr_t ctx, uintptr_t a, uintptr_t net, uintptr_t app, uint32_t state) {
+    __try {
+        g_handler(reinterpret_cast<void*>(ctx), reinterpret_cast<void*>(a), reinterpret_cast<void*>(net),
+                  reinterpret_cast<void*>(app + kAppArg5), reinterpret_cast<void*>(app + kAppArg6), kActionInteract,
+                  state);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool forward_held() {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    if (pid != GetCurrentProcessId()) return false;
+    return (GetAsyncKeyState(int(g_vk)) & 0x8000) != 0;
+}
+
+void after_pump(uintptr_t app, uintptr_t a, uintptr_t net) {
+    if (g_release_pending) {
+        // The interact "key" goes up one pump after it went down, like a real tap.
+        g_release_pending = false;
+        if (g_release_app == app) call_handler(g_release_ctx, g_release_a, g_release_net, g_release_app, 0);
+        return;
+    }
+    Snap s;
+    if (!read_snap(app, s)) {
+        g_was_on_ladder = false;
+        return;
+    }
+    if (g_was_on_ladder && !s.on_ladder) g_wait_for_release = true;
+    g_was_on_ladder = s.on_ladder;
+
+    if (!forward_held()) {
+        g_wait_for_release = false;
+        return;
+    }
+    if (g_wait_for_release || chat_open() || s.on_ladder || s.seated || s.scoped || s.ui_block || !(s.health > 0.f)) return;
+    if (s.state > 7 || !((0x85u >> s.state) & 1)) return; // the game's own "can grab a ladder" states: 0, 2, 7
+
+    const bool vehicle_ladder = s.hover_vehicle_vt && s.hover_vehicle_vt == g_vt_vehicle_ladder;
+    const bool scene_ladder = s.hover_scene_vt && s.hover_scene_vt == g_vt_scene_ladder;
+    if (s.hover_scene_vt && !scene_ladder && s.hover_scene_vt != g_logged_scene_vt) {
+        // Map ladders: which class sits under the crosshair isn't known yet; log it so it can be added.
+        g_logged_scene_vt = s.hover_scene_vt;
+        swlog("hovered scene object vtable rva %llx (not c_scene_object_ladder)",
+              static_cast<unsigned long long>(s.hover_scene_vt - game_base()));
+    }
+    if (!vehicle_ladder && !scene_ladder) return;
+
+    const ULONGLONG now = GetTickCount64();
+    if (now - g_last_try < g_cooldown_ms) return;
+    g_last_try = now;
+    if (!call_handler(s.ctx, a, net, app, 1)) {
+        swlog("interact call faulted; Ladder Grab turns itself off");
+        g_ready = false;
+        mod_status("Off: the interact call faulted (see ladder_grab.log)");
+        return;
+    }
+    g_release_pending = true;
+    g_release_ctx = s.ctx, g_release_a = a, g_release_net = net, g_release_app = app;
+    if (++g_grabs <= 5 || g_grabs % 50 == 0)
+        swlog("grab #%u (%s ladder, state %u)", g_grabs, vehicle_ladder ? "vehicle" : "map", s.state);
+}
+
+void __fastcall pump_detour(void* app, void* a, void* b, void* net, void* s5, void* s6, void* s7, void* s8) {
+    g_pump(app, a, b, net, s5, s6, s7, s8);
+    ++g_pumps;
+    if (g_ready && app) after_pump(reinterpret_cast<uintptr_t>(app), reinterpret_cast<uintptr_t>(a),
+                                   reinterpret_cast<uintptr_t>(net));
+}
+
+bool install_pump_hook() {
+    if (!g_ready) return true; // switched off in setup(); nothing to hook
+    const uintptr_t at = game_base() + kPumpRva;
+    if (!hook_address(at, reinterpret_cast<void*>(&pump_detour), reinterpret_cast<void**>(&g_pump))) {
+        g_ready = false;
+        mod_status("Off: couldn't hook the event pump (see ladder_grab.log)");
+        swlog("hook on the event pump at rva %llx failed", static_cast<unsigned long long>(kPumpRva));
+        return false;
+    }
+    return true;
+}
+HookRegistrar g_reg{{"ladder grab event pump", false, &install_pump_hook}};
+
+bool install_chat_hook() {
+    if (!g_ready) return true;
+    const uintptr_t base = game_base();
+    // Go through the vtable slot rather than the entry bytes, which another mod may have hooked.
+    if (*reinterpret_cast<const uintptr_t*>(base + kChatBoxVt + 0x1e * 8) != base + kChatUpdateRva ||
+        !hook_address(base + kChatUpdateRva, reinterpret_cast<void*>(&chat_detour),
+                      reinterpret_cast<void**>(&g_chat_update))) {
+        swlog("chat box hook failed: typing W in chat may grab a ladder");
+        return true; // the grab still works; only the chat guard is missing
+    }
+    g_chat_hooked = true;
+    return true;
+}
+HookRegistrar g_reg_chat{{"ladder grab chat guard", false, &install_chat_hook}};
+
+bool setup() {
+    // No build lock: game updates often leave this code where it was (0x6b0b0b98 did), so the byte checks decide.
+    const uintptr_t base = game_base();
+    swlog("game build %08x (made on %08x)", game_build(), kMadeOnBuild);
+    for (const Check& c : kChecks)
+        if (memcmp(reinterpret_cast<const void*>(base + c.rva), c.b, c.len) != 0) {
+            swlog("code at rva %llx doesn't match: off", static_cast<unsigned long long>(c.rva));
+            mod_status("Off: the game code it needs looks different");
+            return true;
+        }
+    g_vt_char = native_find_vtable("c_scene_object_character");
+    g_vt_vehicle_ladder = native_find_vtable("c_scene_vehicle_component_ladder");
+    g_vt_scene_ladder = native_find_vtable("c_scene_object_ladder");
+    if (!g_vt_char || !g_vt_vehicle_ladder) {
+        swlog("vtables: character %llx vehicle ladder %llx: off", static_cast<unsigned long long>(g_vt_char),
+              static_cast<unsigned long long>(g_vt_vehicle_ladder));
+        mod_status("Off: game classes not found");
+        return true;
+    }
+    std::wstring key;
+    if (swml2::setting(L"ladder", L"forward", key) == SWML_OK && !key.empty()) {
+        std::string k(key.begin(), key.end());
+        if (auto bnd = swml_input::parse(k); bnd && !bnd->modifiers) {
+            g_vk = bnd->key;
+            g_key_name = k;
+            for (auto& ch : g_key_name) ch = char(toupper(static_cast<unsigned char>(ch)));
+        } else {
+            swlog("forward key '%s' not understood; using W", k.c_str());
+        }
+    }
+    std::wstring cd;
+    if (swml2::setting(L"ladder", L"cooldown_ms", cd) == SWML_OK && !cd.empty()) {
+        const long v = _wtol(cd.c_str());
+        if (v >= 100 && v <= 5000) g_cooldown_ms = ULONGLONG(v);
+    }
+    g_handler = reinterpret_cast<HandlerFn>(base + kHandlerRva);
+    g_ready = true;
+    swlog("ready: forward %s, cooldown %llu ms, vtables character %llx vehicle ladder %llx map ladder %llx",
+          g_key_name.c_str(), g_cooldown_ms, static_cast<unsigned long long>(g_vt_char - base),
+          static_cast<unsigned long long>(g_vt_vehicle_ladder - base),
+          static_cast<unsigned long long>(g_vt_scene_ladder ? g_vt_scene_ladder - base : 0));
+    mod_status("OK - walk forward into a ladder to grab it");
+    return true;
+}
+ModSetup registration{setup};
+} // namespace

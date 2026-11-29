@@ -1,0 +1,51 @@
+# Ladder Grab
+
+Walk forward into a ladder and your character grabs it. You no longer have to point at a rung and press interact.
+
+An SWML mod (Stormworks Mod Loader) for Stormworks.
+
+## Install
+
+Download `ladder_grab-<version>.zip` from the [releases](https://github.com/davidnendza/ladder-grab/releases).
+In the SWML window click **Add Mods...** and pick the zip, then start the game through SWML. The Ladder Grab line
+in the SWML window should read "OK - walk forward into a ladder to grab it".
+
+Your PC only. Tested in single player. In multiplayer, as a client, it should work, because the game sends its own
+normal grab request, but that hasn't been tried yet.
+
+## How it works
+
+- Hold forward and walk into a ladder: vehicle ladders and the map's ladders both work.
+- It presses the game's own interact for you, so the game does all its usual checks. Carrying someone or holding an
+  item (a rope, say) doesn't stop it, same as a normal grab.
+- After you come off a ladder (at the top, by jumping or letting go), it won't grab again until you let go of
+  forward, so reaching the top doesn't pull you straight back on.
+- Nothing happens while chat is open, so typing a W in chat doesn't grab the ladder you're looking at.
+
+## Settings
+
+`settings.default.ini`, section `[ladder]`:
+
+- `forward`: your forward key, default `w`.
+- `cooldown_ms`: the gap between grab attempts, 100 to 5000, default 500.
+
+## Game updates
+
+Made on Stormworks build PE `0x6afb81d6`, also runs on `0x6b0b0b98`. At start it checks the game code it relies on
+and switches itself off ("Off: ..." in the SWML window) if any of it has moved. It never runs on code it doesn't
+recognise.
+
+## Building from source
+
+- `src/ladder.cpp`: the mod (C++, built against the [SWML](https://github.com/kiVts/swml) SDK). `gen/` holds empty
+  stand-ins for SWML's per-build headers.
+- `build.bat`: set `SWML_SDK_DIR` to the SDK folder and `VCVARS` to your `vcvars64.bat`; needs CMake and Ninja.
+- `tools/package.py`: builds the release zip in `dist/` (`--install` also installs it locally).
+
+## Something wrong?
+
+Its log is `ladder_grab.log` in `%LOCALAPPDATA%\swml\logs\mods`, or use **Open logs** in the SWML window.
+
+## Licence
+
+All rights reserved; you may download and run the official, unmodified releases. See [LICENSE](LICENSE).

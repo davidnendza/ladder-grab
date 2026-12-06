@@ -65,6 +65,9 @@ const Check kChecks[] = {
     {0x78c8ba, 7, {0x49, 0x8b, 0x8d, 0x20, 0x05, 0x00, 0x00}},
     // chat box setup clears its "open" byte +0x78
     {0x7a0884, 4, {0xc6, 0x43, 0x78, 0x00}},
+    // ladder attach: the run comes from component +0xb8; climbing reads the run's physics shape at +0x58
+    {0x53e109, 7, {0x48, 0x8b, 0xb3, 0xb8, 0x00, 0x00, 0x00}},
+    {0x53ee13, 4, {0x48, 0x8b, 0x51, 0x58}},
 };
 
 // Chat: c_ui_element_chat_box vtable 0xba5cf0, slot 0x1e (0x79f0a0) runs about 60 times a second on the HUD chat
@@ -104,6 +107,7 @@ bool g_wait_for_release = false;
 ULONGLONG g_last_try = 0;
 uint32_t g_grabs = 0;
 uintptr_t g_logged_scene_vt = 0;
+bool g_logged_behind = false, g_logged_no_front = false;
 
 struct Snap {
     uintptr_t ctx, ch;
@@ -111,7 +115,18 @@ struct Snap {
     uint32_t state;
     float health;
     uintptr_t hover_vehicle_vt, hover_scene_vt;
+    bool has_front;  // front distance known (vehicle ladder with a physics body)
+    double front;    // how far the character is in front of the ladder's climb point, metres
 };
+
+// Vehicle ladders (measured 2026-12-05). The hovered component's +0xb8 is its ladder run, which the game's attach
+// code hands to the character. Run: double3 +0x00 bottom climb point (body frame, 0.5 m in front of the rungs),
+// float3 +0x3c front normal (towards the climbing side), +0x58 the body's physics shape, whose world 4x4 double
+// matrix (columns = axes, then origin) sits at +0x18. The hover sees ladders through walls, so from inside a hull
+// the game would pull you through it: only grab from in front of the rungs. Measured: inside -1.08, grabs from
+// outside +0.04..+0.67.
+constexpr uintptr_t kCompRun = 0xb8, kRunNormal = 0x3c, kRunShape = 0x58, kShapeMatrix = 0x18, kCharPos = 0x68;
+constexpr double kMinFront = -0.5; // the rungs' centre line
 
 uintptr_t rd(uintptr_t a) { return *reinterpret_cast<const uintptr_t*>(a); }
 
@@ -141,6 +156,21 @@ bool read_snap(uintptr_t app, Snap& s) {
         const uintptr_t hs = rd(s.ctx + kCtxHoverScene);
         s.hover_vehicle_vt = hv ? rd(hv) : 0;
         s.hover_scene_vt = hs ? rd(hs) : 0;
+        if (hv && s.hover_vehicle_vt == g_vt_vehicle_ladder) {
+            const uintptr_t run = rd(hv + kCompRun);
+            const uintptr_t shape = run ? rd(run + kRunShape) : 0;
+            if (shape) {
+                const double* m = reinterpret_cast<const double*>(shape + kShapeMatrix);
+                const double* c = reinterpret_cast<const double*>(s.ch + kCharPos);
+                const double* b = reinterpret_cast<const double*>(run);
+                const float* n = reinterpret_cast<const float*>(run + kRunNormal);
+                const double d[3] = {c[0] - m[12], c[1] - m[13], c[2] - m[14]};
+                s.front = 0;
+                for (int k = 0; k < 3; ++k) // body-frame position (rotation transposed) minus the climb point, along n
+                    s.front += (d[0] * m[4 * k] + d[1] * m[4 * k + 1] + d[2] * m[4 * k + 2] - b[k]) * n[k];
+                s.has_front = s.front == s.front; // not NaN
+            }
+        }
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -196,6 +226,17 @@ void after_pump(uintptr_t app, uintptr_t a, uintptr_t net) {
               static_cast<unsigned long long>(s.hover_scene_vt - game_base()));
     }
     if (!vehicle_ladder && !scene_ladder) return;
+    if (vehicle_ladder && s.has_front && s.front < kMinFront) {
+        if (!g_logged_behind) {
+            g_logged_behind = true;
+            swlog("ladder is behind a wall (%.2f m behind its climb point): not grabbing", -s.front);
+        }
+        return;
+    }
+    if (vehicle_ladder && !s.has_front && !g_logged_no_front) {
+        g_logged_no_front = true;
+        swlog("ladder has no physics body here, so its side can't be checked");
+    }
 
     const ULONGLONG now = GetTickCount64();
     if (now - g_last_try < g_cooldown_ms) return;

@@ -21,6 +21,8 @@ normal grab request, but that hasn't been tried yet.
 - After you come off a ladder (at the top, by jumping or letting go), it won't grab again until you let go of
   forward, so reaching the top doesn't pull you straight back on.
 - Nothing happens while chat is open, so typing a W in chat doesn't grab the ladder you're looking at.
+- It only grabs a vehicle ladder from its climbing side. The game shows a ladder's prompt through walls, so from
+  inside a hull with a ladder on the outside it would otherwise pull you through the hull.
 
 ## Settings
 

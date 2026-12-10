@@ -33,14 +33,13 @@ normal grab request, but that hasn't been tried yet.
 
 ## Game updates
 
-Made on Stormworks build PE `0x6afb81d6`, also runs on `0x6b0b0b98`. At start it checks the game code it relies on
+Made for Stormworks v1.15.28 (build PE `0x6b17ced0`); older builds need version 0.1.3. At start it checks the game code it relies on
 and switches itself off ("Off: ..." in the SWML window) if any of it has moved. It never runs on code it doesn't
 recognise.
 
 ## Building from source
 
-- `src/ladder.cpp`: the mod (C++, built against the [SWML](https://github.com/kiVts/swml) SDK). `gen/` holds empty
-  stand-ins for SWML's per-build headers.
+- `src/ladder.cpp`: the mod (C++, built against the [SWML](https://github.com/kiVts/swml) SDK 4.9.0 or later).
 - `build.bat`: set `SWML_SDK_DIR` to the SDK folder and `VCVARS` to your `vcvars64.bat`; needs CMake and Ninja.
 - `tools/package.py`: builds the release zip in `dist/` (`--install` also installs it locally).
 

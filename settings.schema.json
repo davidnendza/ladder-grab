@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "settings": [
+    {
+      "id": "forward",
+      "section": "ladder",
+      "key": "forward",
+      "type": "string",
+      "default": "w",
+      "restart": true,
+      "description": "The key you walk forward with. Hold it while looking at a ladder to grab it.\nA single key: a letter (w), a digit, f1 to f24, or a name like up.\nNo ctrl, shift or alt: those are ignored and W is used."
+    },
+    {
+      "id": "cooldown_ms",
+      "section": "ladder",
+      "key": "cooldown_ms",
+      "type": "int",
+      "min": 100,
+      "max": 5000,
+      "default": 500,
+      "restart": true,
+      "description": "After a grab attempt, wait this long before trying again.\nIn milliseconds (1000 = 1 second). 100 to 5000, default 500."
+    }
+  ]
+}

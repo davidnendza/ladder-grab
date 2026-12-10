@@ -26,7 +26,7 @@ normal grab request, but that hasn't been tried yet.
 
 ## Settings
 
-`settings.default.ini`, section `[ladder]`:
+Change these in the SWML launcher's settings panel (it checks the values for you), or in `settings.default.ini`, section `[ladder]`:
 
 - `forward`: your forward key, default `w`.
 - `cooldown_ms`: the gap between grab attempts, 100 to 5000, default 500.

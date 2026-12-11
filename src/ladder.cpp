@@ -1,6 +1,7 @@
 ﻿// Ladder Grab: walk forward into a ladder and you grab it. No need to point at a rung and press interact.
 //
-// How (game build 0x6b17ced0, v1.15.28; vault note project-ladder-autograb-mod):
+// How (game build 0x6b1c07cc, the 2026-12-11 update; same addresses as 0x6b17ced0 v1.15.28; vault note
+// project-ladder-autograb-mod):
 // - 0x8cada0 is the client's per-frame event pump: (app, a, b, net). It hands each input event to the interact
 //   handler 0x7ecd70 as (ctx, a, net, app+0xce830, app+0xce860, action, state), ctx = [app+0xce338]+0x38.
 //   (Build 0x6b0b0b98 had the pump at 0x86a4c0, the handler at 0x78c7a0, app+0xce190/0xce5d0/0xce600 and the local
@@ -28,7 +29,7 @@
 #include <string>
 
 namespace {
-constexpr uint32_t kMadeOnBuild = 0x6b17ced0;
+constexpr uint32_t kMadeOnBuild = 0x6b1c07cc; // every check below also matches 0x6b17ced0 (v1.15.28)
 constexpr uintptr_t kPumpRva = 0x8cada0;
 constexpr uintptr_t kHandlerRva = 0x7ecd70;
 constexpr uint32_t kActionInteract = 0x1a;
@@ -80,7 +81,7 @@ const Check kChecks[] = {
 
 // Chat: c_ui_element_chat_box vtable 0xc509c0, slot 0x1e (0x7ff580) runs about 60 times a second on the HUD chat
 // box, and its byte +0x78 is 1 while chat is open (measured 2026-11-29 on 0x6b0b0b98, where they were 0xba5cf0 and
-// 0x79f0a0; the function is byte-identical in 0x6b17ced0). Typing a W in chat must not grab a ladder.
+// 0x79f0a0; the function is byte-identical in 0x6b17ced0 and 0x6b1c07cc). Typing a W in chat must not grab a ladder.
 constexpr uintptr_t kChatBoxVt = 0xc509c0, kChatUpdateRva = 0x7ff580, kChatOpen = 0x78;
 using ChatFn = void(__fastcall*)(void*, void*, uint32_t);
 ChatFn g_chat_update = nullptr;
@@ -299,6 +300,7 @@ HookRegistrar g_reg_chat{{"ladder grab chat guard", false, &install_chat_hook}};
 
 bool setup() {
     // No build lock: the byte checks decide (0x6b0b0b98 kept 0x6afb81d6's addresses; 0x6b17ced0 moved everything).
+    // 0x6b1c07cc (2026-12-11) kept 0x6b17ced0's addresses: every check and the vtable slots rechecked statically.
     const uintptr_t base = game_base();
     swlog("game build %08x (made on %08x)", game_build(), kMadeOnBuild);
     for (const Check& c : kChecks)

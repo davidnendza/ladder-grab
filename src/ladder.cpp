@@ -1,7 +1,6 @@
-﻿// Ladder Grab: walk forward into a ladder and you grab it. No need to point at a rung and press interact.
+// Ladder Grab: walk forward into a ladder and you grab it. No need to point at a rung and press interact.
 //
-// How (game build 0x6b1d3ac3 v1.15.32, 2026-12-12; the addresses below are for it, older builds in the comments; vault note
-// project-ladder-autograb-mod):
+// How (game build 0x6b1d3ac3 v1.15.32, 2026-12-12; the addresses below are for it, older builds in the comments):
 // - 0x8cbf40 is the client's per-frame event pump (0x8cada0 on 1.15.28/29): (app, a, b, net). It hands each input event to the interact
 //   handler 0x7edf70 (0x7ecd70) as (ctx, a, net, app+0xce830, app+0xce860, action, state), ctx = [app+0xce338]+0x38.
 //   (Build 0x6b0b0b98 had the pump at 0x86a4c0, the handler at 0x78c7a0, app+0xce190/0xce5d0/0xce600 and the local
@@ -44,7 +43,7 @@ constexpr uintptr_t kCharInfo = 0x258, kCharState = 0x28c, kCharSeat = 0x2100, k
 struct Check { uintptr_t rva; uint8_t len; uint8_t b[44]; };
 constexpr uintptr_t kCharPosGetRva = 0x3079e0, kCharPosGetSlot = 0x26;
 const Check kChecks[] = {
-    // pump: rcx = [rbx+0xce338]+0x38, args, call into the event dispatcher (0x7f0e20)
+    // pump: rcx = [rbx+0xce338]+0x38, args, call into the event dispatcher (0x7f2020)
     {0x8cc510, 44, {0x48, 0x8b, 0x8b, 0x38, 0xe3, 0x0c, 0x00, 0x48, 0x83, 0xc1, 0x38, 0x48, 0x8b, 0x45, 0x00, 0x48,
                     0x89, 0x44, 0x24, 0x30, 0x4c, 0x89, 0x74, 0x24, 0x28, 0x4c, 0x89, 0x64, 0x24, 0x20, 0x4c, 0x8b,
                     0xcf, 0x4c, 0x8b, 0xc6, 0x49, 0x8b, 0xd7, 0xe8, 0xe4, 0x5a, 0xf2, 0xff}},
@@ -79,9 +78,9 @@ const Check kChecks[] = {
                           0x0f}},
 };
 
-// Chat: c_ui_element_chat_box vtable 0xc509c0, slot 0x1e (0x7ff580) runs about 60 times a second on the HUD chat
+// Chat: c_ui_element_chat_box vtable 0xc51f38, slot 0x1e (0x800780) runs about 60 times a second on the HUD chat
 // box, and its byte +0x78 is 1 while chat is open (measured 2026-11-29 on 0x6b0b0b98, where they were 0xba5cf0 and
-// 0x79f0a0; the function is byte-identical in 0x6b17ced0 and 0x6b1c07cc). Typing a W in chat must not grab a ladder.
+// 0x79f0a0; the function is byte-identical in later builds). Typing a W in chat must not grab a ladder.
 constexpr uintptr_t kChatBoxVt = 0xc51f38, kChatUpdateRva = 0x800780, kChatOpen = 0x78;
 using ChatFn = void(__fastcall*)(void*, void*, uint32_t);
 ChatFn g_chat_update = nullptr;
@@ -327,7 +326,9 @@ bool setup() {
     }
     std::wstring key;
     if (swml2::setting(L"ladder", L"forward", key) == SWML_OK && !key.empty()) {
-        std::string k(key.begin(), key.end());
+        std::string k;
+        k.reserve(key.size());
+        for (const wchar_t wc : key) k.push_back(static_cast<char>(wc)); // plain narrowing, as before
         if (auto bnd = swml_input::parse(k); bnd && !bnd->modifiers) {
             g_vk = bnd->key;
             g_key_name = k;

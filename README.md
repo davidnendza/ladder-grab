@@ -6,7 +6,9 @@ An SWML mod (Stormworks Mod Loader) for Stormworks.
 
 ## Install
 
-Download `ladder_grab-<version>.zip` from the [releases](https://github.com/davidnendza/ladder-grab/releases).
+Easiest: install Ladder Grab from the **Community** tab of the SWML launcher, then start the game through SWML.
+
+Or download `ladder_grab-<version>.zip` from the [releases](https://github.com/davidnendza/ladder-grab/releases).
 In the SWML window click **Add Mods...** and pick the zip, then start the game through SWML. The Ladder Grab line
 in the SWML window should read "OK - walk forward into a ladder to grab it".
 
@@ -39,7 +41,7 @@ recognise.
 
 ## Building from source
 
-- `src/ladder.cpp`: the mod (C++, built against the [SWML](https://github.com/kiVts/swml) SDK 4.9.0 or later).
+- `src/ladder.cpp`: the mod (C++, built against the [SWML](https://github.com/kiVts/swml) SDK 4.9.1 or later).
 - `build.bat`: set `SWML_SDK_DIR` to the SDK folder and `VCVARS` to your `vcvars64.bat`; needs CMake and Ninja.
 - `tools/package.py`: builds the release zip in `dist/` (`--install` also installs it locally).
 
@@ -49,4 +51,4 @@ Its log is `ladder_grab.log` in `%LOCALAPPDATA%\swml\logs\mods`, or use **Open l
 
 ## Licence
 
-All rights reserved; you may download and run the official, unmodified releases. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

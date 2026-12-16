@@ -35,7 +35,7 @@ Change these in the SWML launcher's settings panel (it checks the values for you
 
 ## Game updates
 
-Made for Stormworks v1.15.32, the 2026-12-12 update (build PE `0x6b1d3ac3`). v1.15.28 and v1.15.29 need version 0.1.6; older builds need version 0.1.3. At start it checks the game code it relies on
+Made for Stormworks v1.15.33, the 2026-12-16 update (build PE `0x6b21ad68`). v1.15.32 needs version 0.1.8; v1.15.28 and v1.15.29 need version 0.1.6; older builds need version 0.1.3. At start it checks the game code it relies on
 and switches itself off ("Off: ..." in the SWML window) if any of it has moved. It never runs on code it doesn't
 recognise.
 

@@ -12,8 +12,8 @@ Or download `ladder_grab-<version>.zip` from the [releases](https://github.com/d
 In the SWML window click **Add Mods...** and pick the zip, then start the game through SWML. The Ladder Grab line
 in the SWML window should read "OK - walk forward into a ladder to grab it".
 
-Your PC only. Tested in single player. In multiplayer, as a client, it should work, because the game sends its own
-normal grab request, but that hasn't been tried yet.
+Your PC only. Tested in single player and as a player on a dedicated server (0.2.0). In multiplayer the game sends its
+own normal grab request, so nobody else needs the mod.
 
 ## How it works
 
@@ -35,9 +35,18 @@ Change these in the SWML launcher's settings panel (it checks the values for you
 
 ## Game updates
 
-Made for Stormworks v1.15.33, the 2026-12-16 update (build PE `0x6b21ad68`). v1.15.32 needs version 0.1.8; v1.15.28 and v1.15.29 need version 0.1.6; older builds need version 0.1.3. At start it checks the game code it relies on
-and switches itself off ("Off: ..." in the SWML window) if any of it has moved. It never runs on code it doesn't
-recognise.
+Made on Stormworks v1.15.33, the 2026-12-16 update (build PE `0x6b21ad68`). Since version 0.2.0 it finds the game
+addresses it needs at run time, so it keeps working after a game update unless the code it relies on changed. (Before
+0.2.0: v1.15.32 needs version 0.1.8; v1.15.28 and v1.15.29 need version 0.1.6; older builds need version 0.1.3.) At
+start it checks the game code it relies on and switches itself off ("Off: ..." in the SWML window) if any of it has
+changed or can't be found. It never runs on code it doesn't recognise.
+
+## Changelog
+
+- 0.2.0: game addresses are now found at run time, so the mod keeps working after a game update unless the code it
+  relies on changed.
+- 0.2.0: works as a player in multiplayer. Older versions did nothing there: a joined player's game reads input
+  through a second event pump that the mod didn't hook.
 
 ## Building from source
 

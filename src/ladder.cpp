@@ -1,6 +1,7 @@
 // Ladder Grab: walk forward into a ladder and you grab it. No need to point at a rung and press interact.
 //
-// How (game build 0x6b21ad68 = v1.15.33, the 2026-12-16 update; the addresses below are for it, older builds in the comments):
+// How (game build 0x6b21ad68 = v1.15.33, the 2026-12-16 update; the addresses below are for it, older builds in the comments;
+// at run time each one is found again on the running build by game_addrs.h, see addr_find.h):
 // - 0x8cdaa0 is the client's per-frame event pump (0x8cada0 on 1.15.28/29): (app, a, b, net). It hands each input event to the interact
 //   handler 0x7efa30 (0x7ecd70) as (ctx, a, net, app+0xce830, app+0xce860, action, state), ctx = [app+0xce338]+0x38.
 //   (Build 0x6b0b0b98 had the pump at 0x86a4c0, the handler at 0x78c7a0, app+0xce190/0xce5d0/0xce600 and the local
@@ -14,6 +15,7 @@
 // - After you come off a ladder (top, jump, let go) with forward still held, nothing happens until forward is
 //   released, so reaching the top doesn't grab you straight back on.
 #include "game.h"
+#include "game_addrs.h"
 #include "hooks.h"
 #include "input_bindings.h"
 #include "log.h"
@@ -30,6 +32,11 @@
 namespace {
 constexpr uint32_t kMadeOnBuild = 0x6b21ad68; // 2026-12-16; 0x6b1d3ac3 (v1.15.32) had every address 0x19e0-0x1b60 lower
 constexpr uintptr_t kPumpRva = 0x8cdaa0;
+// The main loop 0x8b0b60 runs one of two event pumps: 0x8cdaa0 (single player / host) or 0x8d0bf0 (when the byte at
+// 0xdc35af, the game's "this process is the host" flag, is 0: a joined client; 0.2.0 only hooked the first, so it never
+// ran as a client of a dedicated server, 2026-12-17). Both take (app, a, b, net) (pump 2 has a 5th stack arg, passed
+// through) and hand the dispatcher 0x7f3ae0 the same (ctx, b, a, net).
+constexpr uintptr_t kPump2Rva = 0x8d0bf0;
 constexpr uintptr_t kHandlerRva = 0x7efa30;
 constexpr uint32_t kActionInteract = 0x1a;
 
@@ -49,6 +56,11 @@ const Check kChecks[] = {
                     0xcf, 0x4c, 0x8b, 0xc6, 0x49, 0x8b, 0xd7, 0xe8, 0x44, 0x5a, 0xf2, 0xff}},
     // pump: the handler's 4th/5th args are app+0xce830 and app+0xce860
     {0x8ce05d, 14, {0x4c, 0x8d, 0xb3, 0x60, 0xe8, 0x0c, 0x00, 0x4c, 0x8d, 0xa3, 0x30, 0xe8, 0x0c, 0x00}},
+    // pump 2: the same handler args app+0xce860 / app+0xce830 and ctx = [app+0xce338]+0x38, dispatcher (b, a, net)
+    {0x8d0cb3, 14, {0x48, 0x8d, 0x9e, 0x60, 0xe8, 0x0c, 0x00, 0x48, 0x8d, 0xbe, 0x30, 0xe8, 0x0c, 0x00}},
+    {0x8d0cd0, 40, {0x48, 0x8b, 0x8e, 0x38, 0xe3, 0x0c, 0x00, 0x48, 0x83, 0xc1, 0x38, 0x48, 0x8b, 0x44, 0x24, 0x60,
+                    0x48, 0x89, 0x44, 0x24, 0x30, 0x48, 0x89, 0x5c, 0x24, 0x28, 0x48, 0x89, 0x7c, 0x24, 0x20, 0x4c,
+                    0x8b, 0xcd, 0x4d, 0x8b, 0xc7, 0x49, 0x8b, 0xd5}},
     // handler: local character lookup through [ctx]+0xbbc10
     {0x7efa89, 42, {0x48, 0x8b, 0x01, 0x48, 0x8b, 0x88, 0x10, 0xbc, 0x0b, 0x00, 0x48, 0x85, 0xc9, 0x0f, 0x84, 0x01,
                     0x40, 0x00, 0x00, 0x83, 0x39, 0x04, 0x0f, 0x85, 0xf8, 0x3f, 0x00, 0x00, 0x4c, 0x8b, 0xb9, 0x90,
@@ -99,7 +111,7 @@ bool chat_open() { return g_chat_hooked && g_chat_open_pump.load() + 3 >= g_pump
 
 using PumpFn = void(__fastcall*)(void*, void*, void*, void*, void*, void*, void*, void*);
 using HandlerFn = void(__fastcall*)(void*, void*, void*, void*, void*, uint32_t, uint32_t);
-PumpFn g_pump = nullptr;
+PumpFn g_pump = nullptr, g_pump2 = nullptr;
 HandlerFn g_handler = nullptr;
 bool g_ready = false;
 
@@ -269,25 +281,36 @@ void __fastcall pump_detour(void* app, void* a, void* b, void* net, void* s5, vo
                                    reinterpret_cast<uintptr_t>(net));
 }
 
+void __fastcall pump2_detour(void* app, void* a, void* b, void* net, void* s5, void* s6, void* s7, void* s8) {
+    g_pump2(app, a, b, net, s5, s6, s7, s8);
+    ++g_pumps;
+    if (g_ready && app) after_pump(reinterpret_cast<uintptr_t>(app), reinterpret_cast<uintptr_t>(a),
+                                   reinterpret_cast<uintptr_t>(net));
+}
+
 bool install_pump_hook() {
     if (!g_ready) return true; // switched off in setup(); nothing to hook
-    const uintptr_t at = game_base() + kPumpRva;
-    if (!hook_address(at, reinterpret_cast<void*>(&pump_detour), reinterpret_cast<void**>(&g_pump))) {
+    const uintptr_t at = addr_find::live(kPumpRva);
+    if (!at || !hook_address(at, reinterpret_cast<void*>(&pump_detour), reinterpret_cast<void**>(&g_pump))) {
         g_ready = false;
         mod_status("Off: couldn't hook the event pump (see ladder_grab.log)");
         swlog("hook on the event pump at rva %llx failed", static_cast<unsigned long long>(kPumpRva));
         return false;
     }
+    const uintptr_t at2 = addr_find::live(kPump2Rva);
+    if (!at2 || !hook_address(at2, reinterpret_cast<void*>(&pump2_detour), reinterpret_cast<void**>(&g_pump2)))
+        swlog("hook on the multiplayer event pump at rva %llx failed: no grabs as a multiplayer client",
+              static_cast<unsigned long long>(kPump2Rva)); // single player still works
     return true;
 }
 HookRegistrar g_reg{{"ladder grab event pump", false, &install_pump_hook}};
 
 bool install_chat_hook() {
     if (!g_ready) return true;
-    const uintptr_t base = game_base();
+    const uintptr_t vt = addr_find::live(kChatBoxVt), fn = addr_find::live(kChatUpdateRva);
     // Go through the vtable slot rather than the entry bytes, which another mod may have hooked.
-    if (*reinterpret_cast<const uintptr_t*>(base + kChatBoxVt + 0x1e * 8) != base + kChatUpdateRva ||
-        !hook_address(base + kChatUpdateRva, reinterpret_cast<void*>(&chat_detour),
+    if (!vt || !fn || *reinterpret_cast<const uintptr_t*>(vt + 0x1e * 8) != fn ||
+        !hook_address(fn, reinterpret_cast<void*>(&chat_detour),
                       reinterpret_cast<void**>(&g_chat_update))) {
         swlog("chat box hook failed: typing W in chat may grab a ladder");
         return true; // the grab still works; only the chat guard is missing
@@ -303,9 +326,13 @@ bool setup() {
     // 0x6b1d3ac3 (v1.15.32, 2026-12-12) moved the code by 0x1000-0x1200; offsets and bytes unchanged (call rel only).
     // 0x6b21ad68 (2026-12-16) moved it again by 0x19e0-0x1b60 and the chat box vtable by +0x4368; same story.
     const uintptr_t base = game_base();
-    swlog("game build %08x (made on %08x)", game_build(), kMadeOnBuild);
+    swlog("game build %08x; addresses found at run time (reference build %08x, made on %08x)", game_build(),
+          game_addrs::kRefBuild, kMadeOnBuild);
+    const int missing = addr_find::init(game_addrs::kRecipes, game_addrs::kChecks,
+                                        [](const char* name) { swlog("address not found on this build: %s", name); });
+    swlog("%d of %zu addresses not found", missing, std::size(game_addrs::kRecipes));
     for (const Check& c : kChecks)
-        if (memcmp(reinterpret_cast<const void*>(base + c.rva), c.b, c.len) != 0) {
+        if (!addr_find::same(uint32_t(c.rva), c.b, c.len)) {
             swlog("code at rva %llx doesn't match: off", static_cast<unsigned long long>(c.rva));
             mod_status("Off: the game code it needs looks different");
             return true;
@@ -314,7 +341,8 @@ bool setup() {
     g_vt_vehicle_ladder = native_find_vtable("c_scene_vehicle_component_ladder");
     g_vt_scene_ladder = native_find_vtable("c_scene_object_ladder");
     // The side check reads the character's position at +0x68: make sure the class's own getter still reads it there.
-    if (g_vt_char && rd(g_vt_char + kCharPosGetSlot * 8) != base + kCharPosGetRva) {
+    const uintptr_t pos_get = addr_find::live(kCharPosGetRva);
+    if (g_vt_char && (!pos_get || rd(g_vt_char + kCharPosGetSlot * 8) != pos_get)) {
         swlog("character position getter moved: off");
         mod_status("Off: the game code it needs looks different");
         return true;
@@ -343,7 +371,13 @@ bool setup() {
         const long v = _wtol(cd.c_str());
         if (v >= 100 && v <= 5000) g_cooldown_ms = ULONGLONG(v);
     }
-    g_handler = reinterpret_cast<HandlerFn>(base + kHandlerRva);
+    const uintptr_t handler = addr_find::live(kHandlerRva);
+    if (!handler) {
+        swlog("interact handler not found on this build: off");
+        mod_status("Off: the game code it needs looks different");
+        return true;
+    }
+    g_handler = reinterpret_cast<HandlerFn>(handler);
     g_ready = true;
     swlog("ready: forward %s, cooldown %llu ms, vtables character %llx vehicle ladder %llx map ladder %llx",
           g_key_name.c_str(), g_cooldown_ms, static_cast<unsigned long long>(g_vt_char - base),

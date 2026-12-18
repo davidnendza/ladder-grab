@@ -43,6 +43,9 @@ changed or can't be found. It never runs on code it doesn't recognise.
 
 ## Changelog
 
+- 0.2.1: the mod no longer asks Windows for the game's module handle (GetModuleHandle) when it starts its address
+  search; it uses the SWML SDK's game_base() instead, which SWML's publishing checks require. Its log now
+  prints the vtable addresses it finds as they are, instead of as offsets from the game exe. Nothing else changed.
 - 0.2.0: game addresses are now found at run time, so the mod keeps working after a game update unless the code it
   relies on changed.
 - 0.2.0: works as a player in multiplayer. Older versions did nothing there: a joined player's game reads input

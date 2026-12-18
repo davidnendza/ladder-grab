@@ -243,8 +243,8 @@ void after_pump(uintptr_t app, uintptr_t a, uintptr_t net) {
     if (s.hover_scene_vt && !scene_ladder && s.hover_scene_vt != g_logged_scene_vt) {
         // Map ladders: which class sits under the crosshair isn't known yet; log it so it can be added.
         g_logged_scene_vt = s.hover_scene_vt;
-        swlog("hovered scene object vtable rva %llx (not c_scene_object_ladder)",
-              static_cast<unsigned long long>(s.hover_scene_vt - game_base()));
+        swlog("hovered scene object vtable %llx (not c_scene_object_ladder)",
+              static_cast<unsigned long long>(s.hover_scene_vt));
     }
     if (!vehicle_ladder && !scene_ladder) return;
     if (vehicle_ladder && s.has_front && s.front < kMinFront) {
@@ -325,7 +325,6 @@ bool setup() {
     // 0x6b1c07cc (2026-12-11) kept 0x6b17ced0's addresses: every check and the vtable slots rechecked statically.
     // 0x6b1d3ac3 (v1.15.32, 2026-12-12) moved the code by 0x1000-0x1200; offsets and bytes unchanged (call rel only).
     // 0x6b21ad68 (2026-12-16) moved it again by 0x19e0-0x1b60 and the chat box vtable by +0x4368; same story.
-    const uintptr_t base = game_base();
     swlog("game build %08x; addresses found at run time (reference build %08x, made on %08x)", game_build(),
           game_addrs::kRefBuild, kMadeOnBuild);
     const int missing = addr_find::init(game_addrs::kRecipes, game_addrs::kChecks,
@@ -380,9 +379,8 @@ bool setup() {
     g_handler = reinterpret_cast<HandlerFn>(handler);
     g_ready = true;
     swlog("ready: forward %s, cooldown %llu ms, vtables character %llx vehicle ladder %llx map ladder %llx",
-          g_key_name.c_str(), g_cooldown_ms, static_cast<unsigned long long>(g_vt_char - base),
-          static_cast<unsigned long long>(g_vt_vehicle_ladder - base),
-          static_cast<unsigned long long>(g_vt_scene_ladder ? g_vt_scene_ladder - base : 0));
+          g_key_name.c_str(), g_cooldown_ms, static_cast<unsigned long long>(g_vt_char),
+          static_cast<unsigned long long>(g_vt_vehicle_ladder), static_cast<unsigned long long>(g_vt_scene_ladder));
     mod_status("OK - walk forward into a ladder to grab it");
     return true;
 }
